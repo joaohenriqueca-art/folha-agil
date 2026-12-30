@@ -88,28 +88,92 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
 <div id="msg"></div>
 
 <script>
-const SEED={"funcionarios":{},"folha":{},"meses":{}}
-;
-const DBKEY='folha_agil_pre_moldado_v1';
-function makeDb(){
-  let store=null;try{store=JSON.parse(localStorage.getItem(DBKEY))}catch(e){}
-  if(!store)store=JSON.parse(JSON.stringify(SEED));
-  ['funcionarios','folha','meses'].forEach(c=>{store[c]=store[c]||{}});
-  const subs=new Set();
-  const persist=()=>{try{localStorage.setItem(DBKEY,JSON.stringify(store))}catch(e){toast('Sem espaço para salvar no navegador')}};
-  const mk=(col,id)=>({id,exists:!!(store[col]&&store[col][id]),data:()=>store[col][id],metadata:{fromCache:false}});
+const SB_URL='https://byhbmqmognbieppmxwul.supabase.co',SB_KEY='sb_publishable_lZEp2R1bOjYiVrfbUgTbrw_JSt8Jf7H',SB_SESS='folha_agil_sb_session_v1';
+let sbSess=null,sbRole='viewer';
+try{sbSess=JSON.parse(localStorage.getItem(SB_SESS))}catch(e){}
+const sbSave=s=>{sbSess=s;try{s?localStorage.setItem(SB_SESS,JSON.stringify(s)):localStorage.removeItem(SB_SESS)}catch(e){}};
+async function sbAuth(grant,body){
+  const r=await fetch(SB_URL+'/auth/v1/token?grant_type='+grant,{method:'POST',headers:{apikey:SB_KEY,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok||!j.access_token){const e=new Error(j.msg||j.error_description||'Falha no login');e.status=r.status;throw e}
+  sbSave({access_token:j.access_token,refresh_token:j.refresh_token,expires_at:j.expires_at||Math.floor(Date.now()/1000)+(j.expires_in||3600),email:(j.user&&j.user.email)||'',uid:j.user&&j.user.id});
+}
+let sbRefreshing=null;
+async function sbToken(force){
+  if(!sbSess)throw Object.assign(new Error('sem sessão'),{code:'auth'});
+  if(force||sbSess.expires_at*1000-Date.now()<60000){
+    sbRefreshing=sbRefreshing||sbAuth('refresh_token',{refresh_token:sbSess.refresh_token}).catch(e=>{if(e.status>=400&&e.status<500)sbSave(null);throw Object.assign(e,{code:'auth'})}).finally(()=>{sbRefreshing=null});
+    await sbRefreshing;
+  }
+  return sbSess.access_token;
+}
+async function sbReq(path,opt={}){
+  for(let i=0;i<2;i++){
+    const tk=await sbToken(i===1);
+    const r=await fetch(SB_URL+'/rest/v1/'+path,{...opt,headers:{apikey:SB_KEY,Authorization:'Bearer '+tk,'Content-Type':'application/json',...(opt.headers||{})}});
+    if(r.status===401&&i===0)continue;
+    if(!r.ok){const j=await r.json().catch(()=>({}));throw Object.assign(new Error(j.message||'erro'),{status:r.status,code:(r.status===401||r.status===403||j.code==='42501')?'permissao':(j.code||r.status)})}
+    return r.status===204?null:(r.headers.get('content-type')||'').includes('json')?r.json():null;
+  }
+}
+function sbLogin(msg){
+  return new Promise(res=>{
+    const o=document.createElement('div');o.style.cssText='position:fixed;inset:0;background:#1f2328;z-index:999;display:flex;align-items:center;justify-content:center;padding:16px';
+    o.innerHTML=`<form id="lgf" style="background:#fff;border-radius:14px;padding:22px;max-width:360px;width:100%;display:grid;gap:10px;font-family:inherit">
+      <h2 style="margin:0">Folha Ágil Pré-Moldado</h2><div style="color:#555;font-size:14px">Entre com seu e-mail e senha.</div>
+      <label>E-mail<input id="lge" type="email" autocomplete="username" required style="width:100%"></label>
+      <label>Senha<input id="lgp" type="password" autocomplete="current-password" required style="width:100%"></label>
+      <div id="lgm" style="color:#b00020;font-size:13px;min-height:16px">${msg||''}</div>
+      <button class="pri" id="lgb" type="submit">Entrar</button></form>`;
+    document.body.appendChild(o);
+    o.querySelector('#lge').focus();
+    o.querySelector('#lgf').onsubmit=async ev=>{ev.preventDefault();const b=o.querySelector('#lgb');b.disabled=true;b.textContent='Entrando…';
+      try{await sbAuth('password',{email:o.querySelector('#lge').value.trim(),password:o.querySelector('#lgp').value});o.remove();res()}
+      catch(e){o.querySelector('#lgm').textContent=e.status===400?'E-mail ou senha incorretos.':'Não foi possível entrar. Verifique a conexão.';b.disabled=false;b.textContent='Entrar'}};
+  });
+}
+function makeSbDb(){
+  const store={funcionarios:{},folha:{},meses:{}},subs=new Set(),sig={};
   const notify=()=>Promise.resolve().then(()=>subs.forEach(f=>f()));
+  async function load(col){
+    let all=[],off=0;
+    for(;;){const rows=await sbReq(`${col}?select=id,data&order=id&limit=1000&offset=${off}`);all=all.concat(rows);if(rows.length<1000)break;off+=1000}
+    const m={};all.forEach(r=>m[r.id]=r.data);const s=JSON.stringify(m);
+    if(s!==sig[col]){sig[col]=s;store[col]=m;return true}return false;
+  }
+  async function refresh(){let ch=false;for(const c of Object.keys(store)){try{if(await load(c))ch=true}catch(e){if(e.code==='auth'){location.reload();return}}}if(ch)notify()}
+  const mk=(col,id)=>({id,exists:!!store[col][id],data:()=>store[col][id],metadata:{fromCache:false}});
   const colRef=(col,flt)=>({
     where:(f,op,v)=>colRef(col,{f,v}),
-    onSnapshot(next){const f=()=>next({docs:Object.keys(store[col]).filter(id=>!flt||store[col][id][flt.f]===flt.v).map(id=>mk(col,id))});subs.add(f);f();return()=>subs.delete(f)}
-  });
+    onSnapshot(next){const f=()=>next({docs:Object.keys(store[col]).filter(id=>!flt||store[col][id][flt.f]===flt.v).map(id=>mk(col,id))});subs.add(f);f();return()=>subs.delete(f)}});
+  const upsert=(col,rows)=>sbReq(`${col}?on_conflict=id`,{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(rows)});
   const docRef=p=>{const[col,id]=p.split('/');return{
-    async set(d){store[col][id]=JSON.parse(JSON.stringify(d));persist();notify()},
-    async delete(){delete store[col][id];persist();notify()},
+    async set(d){const v=JSON.parse(JSON.stringify(d));try{await upsert(col,[{id,data:v}])}catch(e){if(e.code==='permissao')toast('Seu perfil é só de visualização: não pode alterar.');refresh();throw e}store[col][id]=v;sig[col]=JSON.stringify(store[col]);notify()},
+    async delete(){try{await sbReq(`${col}?id=eq.${encodeURIComponent(id)}`,{method:'DELETE'})}catch(e){if(e.code==='permissao')toast('Seu perfil é só de visualização: não pode alterar.');throw e}delete store[col][id];sig[col]=JSON.stringify(store[col]);notify()},
     onSnapshot(next){const f=()=>next(mk(col,id));subs.add(f);f();return()=>subs.delete(f)}}};
-  return{collection:colRef,doc:docRef,
+  const api={collection:colRef,doc:docRef,
+    async init(){await Promise.all(Object.keys(store).map(load));setInterval(()=>{if(!document.hidden)refresh()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})},
     exportAll:()=>JSON.stringify({app:'folha-agil',exportadoEm:new Date().toISOString(),dados:store},null,1),
-    importAll(txt){const o=JSON.parse(txt);const d=o.dados||o;if(!d.funcionarios)throw new Error('arquivo inválido');store=d;['funcionarios','folha','meses'].forEach(c=>{store[c]=store[c]||{}});persist();notify()}};
+    async importAll(txt){const o=JSON.parse(txt);const d=o.dados||o;if(!d.funcionarios)throw new Error('arquivo inválido');
+      for(const c of Object.keys(store)){const rows=Object.entries(d[c]||{}).map(([id,data])=>({id,data}));for(let i=0;i<rows.length;i+=100)await upsert(c,rows.slice(i,i+100))}
+      await refresh()}};
+  return api;
+}
+async function sbInit(){
+  let msg='';
+  for(;;){
+    if(!sbSess)await sbLogin(msg);
+    try{
+      const me=await sbReq('profiles?select=role,email&limit=1');
+      if(!me||!me.length){sbSave(null);msg='Este usuário ainda não tem acesso. Fale com o administrador.';continue}
+      sbRole=me[0].role;
+      const d=makeSbDb();await d.init();
+      const st=document.getElementById('st');
+      if(st){const w=document.createElement('span');w.style.cssText='color:#c9ccd1;font-size:12px;margin-right:6px';w.textContent=(sbSess.email||'')+' · '+(sbRole==='editor'?'editor':'somente leitura');st.before(w);
+        const b=document.createElement('button');b.textContent='Sair';b.onclick=()=>{sbSave(null);location.reload()};st.after(b)}
+      return d;
+    }catch(e){sbSave(null);msg='Sessão expirada. Entre novamente.'}
+  }
 }
 function localDl(){return{async save({filename,data}){const b=data instanceof Blob?data:new Blob([data]);const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);return{status:'saved'}}}}
 </script>
@@ -1253,12 +1317,12 @@ $('#months').onclick=e=>{const b=e.target.closest('button');if(b){S.month=+b.dat
 /* ---------- backup ---------- */
 $('#bk').onclick=()=>dl.save({filename:'backup-folha-agil-'+new Date().toISOString().slice(0,10)+'.json',data:db.exportAll()}).then(()=>toast('Backup baixado'));
 $('#im').onclick=()=>$('#fi').click();
-$('#fi').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(!confirm('Importar vai SUBSTITUIR todos os dados atuais pelos do backup. Continuar?')){e.target.value='';return}
-  try{db.importAll(await f.text());toast('Backup importado')}catch(x){toast('Arquivo de backup inválido')}e.target.value=''};
+$('#fi').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(!confirm('Importar vai gravar os dados do backup na nuvem (por cima dos atuais com o mesmo nome). Continuar?')){e.target.value='';return}
+  try{await db.importAll(await f.text());toast('Backup importado')}catch(x){toast('Arquivo de backup inválido')}e.target.value=''};
 /* ---------- início ---------- */
 (async function(){
   render();
-  db=makeDb()
+  db=await sbInit()
   dl=localDl()
   if(!db){S.loaded=true;$('#main').innerHTML='<div class="empty">Não foi possível acessar o banco de dados. </div>';return}
   const tm=setTimeout(()=>{if(!S.loaded){setSt('conexão lenta…')}},10000);
