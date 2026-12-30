@@ -625,6 +625,7 @@ function calc(emp0,ent,mes){
   r.total=r.v[0]+r.v[1];
   const sal=salarioDe(emp,ent);
   r.sal=sal;r.p1=sal>0?0:r.v[0];r.rest=sal>0?r.total-sal:r.v[1];
+  if(sal>0&&r.total<=0.004&&!r.min[0]&&!r.min[1]&&!r.dd[0]&&!r.dd[1]&&!r.bl[0]&&!r.bl[1]&&!r.pv[0]&&!r.pv[1]){r.total=sal;r.rest=0} // só salário, sem produção/horas/diárias: total = salário, restante 0
   return r;
 }
 function salarioDe(emp,ent){const s=ent&&ent.salario!=null&&ent.salario!==''?ent.salario:emp.salario;return +s>0?+s:0}
